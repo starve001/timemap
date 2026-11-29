@@ -11,11 +11,16 @@ const DIR = path.join(__dirname, '..', 'data', 'eras');
 const zh = JSON.parse(fs.readFileSync(path.join(DIR, 'name-zh.json'), 'utf8'));
 
 /* 数据源勘误（按文件覆盖 name-zh 映射）：
- * Cliopatria 用 "Western Jin" 指整个晋朝（266–420），316 年前为西晋、之后为东晋 */
+ * Cliopatria 几处经典跨代错标：316 后晋朝应为东晋、1100 应为北宋、741 日本已入奈良时代、1600/1650 金帐汗国实为喀尔喀蒙古 */
 const CORRECTIONS = {
+  'world_330.geojson': { 'Western Jin': '东晋' },
   'world_376.geojson': { 'Western Jin': '东晋' },
   'world_400.geojson': { 'Western Jin': '东晋' },
-}
+  'world_741.geojson': { 'Asuka Japan': '奈良时代日本' },
+  'world_1100.geojson': { 'Southern Song': '北宋' },
+  'world_1600.geojson': { 'Golden Horde': '蒙古诸部（喀尔喀）' },
+  'world_1650.geojson': { 'Golden Horde': '喀尔喀蒙古' },
+};
 
 let total = 0, translated = 0;
 const missing = new Map();

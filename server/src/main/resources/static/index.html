@@ -3336,7 +3336,7 @@ if (maplibregl) {
 
   let focusOn = focusRequested;
   let erasOn = erasRequested, erasManifest = null, erasLoadedYear = null, erasLoading = null, hoverEraId = null;
-  let contribsFC = null, contribsShownYear = null, contribTipShown = false;
+  let contribsFC = null, contribsShownYear = null, contribsShownKey = null, contribTipShown = false;
   let geoOn = geoRequested, geoFC = null, geoShownYear = null, geoTipShown = false;
   let citiesSig = '', citiesYear = null;
   let tipPinned = false;
@@ -3664,6 +3664,7 @@ if (maplibregl) {
     citiesSig = '';
     erasLoadedYear = null;
     contribsShownYear = null;
+    contribsShownKey = null;
     geoShownYear = null;
     hoverEraId = null;
   }
@@ -4156,7 +4157,7 @@ if (maplibregl) {
       if (!map.hasImage('prot-hatch')) map.addImage('prot-hatch', makeProtHatchImage(), { pixelRatio: 2 });
 
       // 按固定 Z-order 重建所有典藏叠加层：
-      // 底图自然层 → eras-fill/hatch/outline → geo-* → contribs-* → modern-ref-* → cities-sym → ne-river-labels → eras-labels-sym → geo-labels → ed-*
+      // 底图自然层 → eras-fill/hatch/outline → geo-* → contribs-* → modern-ref-* → cities-sym → ne-river-labels → geo-labels → eras-labels-sym → ed-*
       ensureErasLayers();
       if (geoFC) ensureGeoLayers();
       if (contribsFC) ensureContribsLayers();
@@ -4440,11 +4441,12 @@ if (maplibregl) {
       eraCache.delete(eraCache.keys().next().value);
     }
   }
+  function eraSince(e) { return typeof e.since === 'number' ? e.since : e.y; }
   function pickEraYear(year) {
     if (!erasManifest) return null;
     let best = null;
     for (const e of erasManifest.eras) {
-      if (e.y <= year) best = e; else break;
+      if (eraSince(e) <= year) best = e; else break;
     }
     return best || erasManifest.eras[0];
   }
@@ -4492,7 +4494,11 @@ if (maplibregl) {
           .sort((a, b) => (b.properties._a || 0) - (a.properties._a || 0));
         // 重点政权保送：秦汉新三国唐宋金西夏辽元明清及西域都护/周边重点政权优先配色与标注
         const PRIORITY = ['秦朝', '西汉', '东汉', '新朝', '西域都护府', '西域长史府',
-          '南宋', '金', '西夏', '辽', '北宋', '唐', '吐蕃', '大理',
+          '刘宋', '南齐', '陈', '北魏', '北齐', '北周', '西梁', '柔然', '突厥', '高车', '勿吉·室韦', '室韦·勿吉', '高句丽',
+          '南宋', '金', '西夏', '辽', '北宋', '唐', '吐蕃', '后突厥', '回鹘', '葛逻禄', '南诏', '渤海', '新罗',
+          '契丹·室韦', '室韦·靺鞨', '黑水靺鞨', '梁（朱温）', '晋（李克用）', '岐（李茂贞）', '卢龙（刘仁恭）', '成德·赵', '义武', '定难', '朔方',
+          '后晋', '后蜀', '南唐', '南汉', '吴越', '闽', '楚', '南平', '鞑靼', '黠戛斯', '高丽',
+          '大理', '哀牢', '东北诸部', '西羌',
           '前秦', '东晋', '前凉', '吐谷浑', '高句丽', '南越国', '西楚',
           '袁绍', '曹操', '孙权', '刘表', '刘璋', '马腾', '张鲁',
           '匈奴', '南匈奴', '北匈奴', '鲜卑', '乌孙', '大宛', '康居', '贵霜帝国', '大月氏',
@@ -4568,6 +4574,7 @@ if (maplibregl) {
               name: displayZh(f.properties),
               _ci: i % ERA_PALETTE.length,
               _sk: i,
+              _fill: f.properties._fill || '',
               ctrl: f.properties.ctrl || 'direct',
               otype: f.properties.type || '',
               minz: minZoomFor(f.properties),
@@ -4587,6 +4594,7 @@ if (maplibregl) {
           map.getSource('eras-labels').setData({ type: 'FeatureCollection', features: labelFeats });
         }
         erasLoadedYear = era.y;
+        updateContribs(true);
       } catch (e) {
         console.error('版图数据加载失败', e);
         eraCache.delete(era.y);
@@ -4598,10 +4606,11 @@ if (maplibregl) {
   function ensureErasLayers() {
     if (map.getSource('eras')) return;
     const beforeFill = firstExistingLayer(['geo-lake-fill', 'geo-river-bed', 'contribs-fill', 'modern-ref-borders', 'cities-sym', 'eras-labels-sym', 'geo-labels', 'ed-ref-fill']);
-    const beforeLabel = firstExistingLayer(['geo-labels', 'ed-ref-fill']);
+    const beforeLabel = firstExistingLayer(['ed-ref-fill']);
     map.addSource('eras', { type: 'geojson', data: EMPTY_FC, generateId: true });
     map.addSource('eras-labels', { type: 'geojson', data: EMPTY_FC });
     const FILL_COLOR = ['case',
+      ['!=', ['coalesce', ['get', '_fill'], ''], ''], ['get', '_fill'],
       ['==', ['get', 'ctrl'], 'protectorate'], '#C9A24B',
       ['==', ['get', 'ctrl'], 'tributary'], '#B38E52',
       ERA_FILL_EXPR];
@@ -4672,6 +4681,7 @@ if (maplibregl) {
       paint: {
         'text-color': ['case',
           ['==', ['get', 'ctrl'], 'protectorate'], '#F0D590',
+          ['!=', ['coalesce', ['get', '_fill'], ''], ''], '#EFE3CE',
           ['match', ['get', '_ci'], ...ERA_PALETTE.flatMap((c, i) => [i, c]), '#e8ecf4']],
         'text-halo-color': 'rgba(4,7,14,0.88)',
         'text-halo-width': 1.35,
@@ -4693,6 +4703,7 @@ if (maplibregl) {
         map.getSource('eras-labels').setData(EMPTY_FC);
       }
       erasLoadedYear = null;
+      updateContribs(true);
       hideMapTip();
       scheduleHash();
       return;
@@ -4705,6 +4716,7 @@ if (maplibregl) {
         // 清单是异步到货的：时间轴画面此时多半静止、按需渲染不会自己跑，
         // 补一刀让事件栏的「版图切片 · X年」徽章立刻刷出来
         requestRender();
+        updateContribs(true);
       } catch (e) {
         console.error('版图清单加载失败', e);
         btn.disabled = true;
@@ -4777,11 +4789,19 @@ if (maplibregl) {
   function updateContribs(force) {
     if (!contribsFC || !mapReady || !map.getSource('contribs')) return;
     const y = Math.round(currentYear());
-    if (!force && y === contribsShownYear) return;
+    const activeEraY = (erasOn && erasLoadedYear !== null)
+      ? erasLoadedYear
+      : (erasManifest ? ((pickEraYear(y) || {}).y ?? null) : null);
+    const cacheKey = y + '|' + activeEraY;
+    if (!force && cacheKey === contribsShownKey) return;
+    contribsShownKey = cacheKey;
     contribsShownYear = y;
-    // 上下线年份过滤：存续区间含当年才上屏（缺年份的要素常显）
+    // 绑定 era_years 的政权界线严格随当前激活切片同帧显隐；独立地物仍按 start_year~end_year 过滤
     const feats = contribsFC.features.filter(f => {
       const p = f.properties || {};
+      if (Array.isArray(p.era_years) && p.era_years.length && activeEraY !== null) {
+        return p.era_years.includes(activeEraY);
+      }
       if (typeof p.start_year !== 'number' || typeof p.end_year !== 'number') return true;
       return p.start_year <= y && y <= p.end_year;
     });
@@ -4837,7 +4857,7 @@ if (maplibregl) {
   function ensureGeoLayers() {
     if (map.getSource('geo')) return;
     const beforeGeo = firstExistingLayer(['contribs-fill', 'modern-ref-borders', 'cities-sym', 'eras-labels-sym', 'geo-labels', 'ed-ref-fill']);
-    const beforeGeoLabel = firstExistingLayer(['ed-ref-fill']);
+    const beforeGeoLabel = firstExistingLayer(['eras-labels-sym', 'ed-ref-fill']);
     map.addSource('geo', { type: 'geojson', data: EMPTY_FC });
     // 0. 时序古湖泽（罗布泊 / 居延海 / 云梦泽 / 彭蠡泽 / 巨野泽 / 明清洪泽湖）
     map.addLayer({
@@ -5636,8 +5656,12 @@ async function loadManifest() {
 }
 function sliceOfYear(list, y) {
   let hit = null;
-  list.forEach(e => { if (e.y <= y && (!hit || e.y > hit.y)) hit = e; });
-  return hit;
+  list.forEach(e => {
+    const s = typeof e.since === 'number' ? e.since : e.y;
+    const hs = hit ? (typeof hit.since === 'number' ? hit.since : hit.y) : -Infinity;
+    if (s <= y && s >= hs) hit = e;
+  });
+  return hit || list[0] || null;
 }
 async function grabTrace(pt) {
   if (!map.getLayer('eras-fill')) { toast('先点亮时间轴上的「政权版图」，才有疆域可拓成底稿。'); return; }

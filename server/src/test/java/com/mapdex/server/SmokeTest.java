@@ -159,4 +159,20 @@ class SmokeTest {
             assertEquals("FeatureCollection", fc.path("type").asText());
         }
     }
+
+    @Test
+    void eraSinceResolutionMatchesDynasties() throws Exception {
+        // 626 玄武门之变应命中初唐(669)而非隋(600)
+        String body626 = http.getForEntity("/api/eras/626", String.class).getBody();
+        assertNotNull(body626);
+        assertTrue(body626.contains("\"Tang Dynasty\""), "626年应解析到唐代切片");
+        // 760 安史之乱后应命中中唐(800，含回鹘)而非盛唐(741，后突厥)
+        String body760 = http.getForEntity("/api/eras/760", String.class).getBody();
+        assertNotNull(body760);
+        assertTrue(body760.contains("\"Uyghur Khaganate\""), "760年应解析到中唐切片");
+        // 1370 明初应命中明朝(1400)而非元朝(1300)
+        String body1370 = http.getForEntity("/api/eras/1370", String.class).getBody();
+        assertNotNull(body1370);
+        assertTrue(body1370.contains("\"Ming Dynasty\""), "1370年应解析到明代切片");
+    }
 }

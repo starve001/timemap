@@ -13,6 +13,14 @@ _backup_*/
 # ---- 会话临时工作区（冒烟脚本/截图/测试夹具） ----
 .tmp-*/
 
+# ---- QGIS 历史舆图扫描件与配准工作目录（含版权图件与大型 GeoTIFF，切勿提交） ----
+_geo-work/
+picture/
+
+# ---- Python 缓存 ----
+__pycache__/
+*.pyc
+
 # ---- 运行残留（日志 / 进程文件） ----
 server/*.log
 server/*.err.log

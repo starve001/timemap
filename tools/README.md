@@ -13,6 +13,8 @@
 | `apply-cliopatria-1200.js` / `apply-cliopatria-950-376.js` | 特定时期切片的数据修正 |
 | `build-basemap.py` | Python 脚本：生成同源自托管 Natural Earth 自然矢量底图与暗色地形晕渲 WebP 瓦片（输出至 `data/basemap/`） |
 | `build-graticules.py` | Python 脚本：生成面向 QGIS 的 15°/5°/1° 分级经纬网矢量与自动生效样式（输出至 `data/qgis/`） |
+| `refine-eras.py` | Python 脚本：将 `data/refinements/` 纯矢量政权精修母本幂等合入 `data/eras/`（多面聚合、邻接裁边、海岸裁剪、拓扑校验） |
+| `历史舆图转GeoJSON入库SOP.md` | 端到端实操指南：历史舆图扫描件配准、纯线提取、闭合构面填色、合片入库与网页实景验收（含避坑清单） |
 | `check-syntax.js` | 前端脚本语法检查 |
 
 ## 原始数据

@@ -27,9 +27,19 @@ if not errorlevel 1 (
     exit /b 0
 )
 
-:: ---------------- first build if needed ----------------
+:: ---------------- build if jar missing or sources newer ----------------
+set "NEED_BUILD=0"
 if not exist "%JAR%" (
     echo [INFO] jar not found, building... first build downloads dependencies.
+    set "NEED_BUILD=1"
+) else (
+    powershell -NoProfile -Command "$jt=(Get-Item '%JAR%').LastWriteTimeUtc; $newer=Get-ChildItem '%cd%\server\src\main' -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $jt } | Select-Object -First 1; if($newer){exit 1}else{exit 0}"
+    if errorlevel 1 (
+        echo [INFO] server sources or index.html updated since last jar build, rebuilding...
+        set "NEED_BUILD=1"
+    )
+)
+if "%NEED_BUILD%"=="1" (
     call "%~dp0server\build.bat"
     if errorlevel 1 (
         echo [ERROR] build failed, cannot start.

@@ -28,7 +28,13 @@ import java.util.stream.Stream;
 @Service
 public class DataStore {
 
-    public record EraEntry(int y, String f, String l) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record EraEntry(int y, String f, String l, Integer since) {
+        /** 该切片在时间轴上开始接管的年份（缺省时等于标称年份 y） */
+        public int effectiveSince() {
+            return since != null ? since : y;
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Manifest(String credit, List<EraEntry> eras) {}
@@ -189,12 +195,15 @@ public class DataStore {
         return readTile(p, "basemap/dem/" + z + "/" + x + "/" + y + ".webp");
     }
 
-    /** 按年份解析时代切片：取不晚于该年份的最近切片 */
+    /** 按年份解析时代切片：优先精确命中清单标称年份 y（供前端 /api/eras/{era.y} 直取），否则取 effectiveSince <= year 的最近切片 */
     public EraEntry resolveEra(int year) {
         Manifest m = manifest();
+        for (EraEntry e : m.eras()) {
+            if (e.y() == year) return e;
+        }
         EraEntry best = null;
         for (EraEntry e : m.eras()) {
-            if (e.y() <= year) best = e;
+            if (e.effectiveSince() <= year) best = e;
             else break;
         }
         return best != null ? best : m.eras().get(0);

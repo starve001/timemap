@@ -250,10 +250,25 @@ def compute_bbox_meta(geom_dict: dict) -> tuple[int, list[float]]:
     return area_deg2, center
 
 
+def load_lake_balkhash():
+    shp = CACHE / "unpacked" / "ne_10m_lakes" / "ne_10m_lakes.shp"
+    if not shp.exists():
+        return Polygon()
+    with shapefile.Reader(str(shp)) as sf:
+        flds = [f[0].lower() for f in sf.fields[1:]]
+        nm_i = flds.index("name")
+        for sr in sf.iterShapeRecords():
+            if str(sr.record[nm_i] or "").strip() == "Lake Balkhash":
+                return clean_poly(shape(sr.shape.__geo_interface__), tol=0.015, min_area=0.05)
+    return Polygon()
+
+
 # ==================== 2. 构建地形贴合的历史地理单元库 ====================
 
 def build_terrain_templates(lons: np.ndarray, lats: np.ndarray, elev: np.ndarray, land_ea):
     tpl = {}
+    balkhash = load_lake_balkhash()
+    tpl["balkhash"] = balkhash
 
     # 费尔干纳盆地（大宛 Dayuan）：天山与阿赖山环抱的天然盆地 (elev < 2350m)
     fergana_clip = smooth_ctrl_poly([
@@ -262,12 +277,13 @@ def build_terrain_templates(lons: np.ndarray, lats: np.ndarray, elev: np.ndarray
     ])
     tpl["dayuan"] = contour_mask_to_poly(lons, lats, elev, 2450.0, "le", fergana_clip, min_area=0.3)
 
-    # 伊犁河谷 + 伊塞克湖盆地（乌孙西迁后王庭故地）
+    # 伊犁河谷 + 伊塞克湖 + 巴尔喀什湖东南岸（乌孙西迁后王庭故地，西北抵巴尔喀什湖、碎叶水）
     wusun_west_clip = smooth_ctrl_poly([
-        (74.2, 42.1), (75.2, 44.5), (78.2, 45.4), (81.8, 44.9),
-        (83.6, 43.7), (82.2, 42.6), (79.5, 41.9), (76.5, 41.8),
+        (73.6, 42.1), (73.3, 44.7), (74.5, 45.85), (77.5, 46.15), (79.5, 46.75),
+        (81.8, 45.75), (83.6, 43.9), (82.2, 42.6), (79.5, 41.9), (76.5, 41.8),
     ])
-    tpl["wusun_ili"] = contour_mask_to_poly(lons, lats, elev, 3250.0, "le", wusun_west_clip, min_area=0.5)
+    wusun_raw = contour_mask_to_poly(lons, lats, elev, 3250.0, "le", wusun_west_clip, min_area=0.5)
+    tpl["wusun_ili"] = clean_poly(wusun_raw.difference(balkhash), tol=0.02, min_area=0.5)
 
     # 先秦/秦末乌孙故地（敦煌祁连西端，与月氏比邻）
     tpl["wusun_early"] = smooth_ctrl_poly([
@@ -329,20 +345,40 @@ def build_terrain_templates(lons: np.ndarray, lats: np.ndarray, elev: np.ndarray
     # 东汉建武年间莎车王贤称霸西域南道版图
     tpl["yarkant_hegemon"] = clean_poly(unary_union([tpl["yarkant"], tpl["khotan"], tpl["shule"]]), tol=0.02, min_area=0.2)
 
-    # 西域都护府（西汉神爵二年 -60 ~ 新莽 13，及东汉班超 91 ~ 107）：统辖南北两道及车师全境，西抵葱岭巴尔喀什东南
-    prot_hull = smooth_ctrl_poly([
-        (73.6, 39.2), (74.8, 41.0), (78.8, 42.2), (83.8, 42.8), (88.0, 44.0),
-        (93.8, 43.4), (93.85, 39.4), (91.5, 37.4), (86.8, 36.4), (81.2, 36.1),
-        (76.8, 36.8), (74.4, 37.9),
+    # 康居（锡尔河中游塔什干—塔拉斯草原绿洲带；《汉书·西域传》；谭图第二册《西域都护府》）
+    tpl["kangju"] = smooth_ctrl_poly([
+        (64.2, 41.5), (63.8, 44.6), (67.5, 46.2), (72.2, 45.2),
+        (73.8, 43.2), (71.5, 41.6), (68.5, 40.6), (65.8, 40.8),
     ])
-    tpl["protectorate_full"] = clean_poly(prot_hull.difference(tpl["wusun_ili"]).difference(tpl["dayuan"]), tol=0.025, min_area=1.0)
 
-    # 西域长史府（东汉班勇 123 ~ 175 屯柳中）：务实统辖塔里木盆地与车师六国
-    changshi_hull = smooth_ctrl_poly([
-        (75.0, 39.3), (76.5, 40.9), (80.5, 42.0), (85.2, 42.4), (88.2, 43.6),
-        (93.85, 43.2), (93.85, 39.5), (91.0, 37.5), (86.2, 36.5), (80.5, 36.3), (76.6, 37.2),
+    # 西域都护府（-60~-1、100）与西域长史府（150）共享外框（折线，不做样条，避免平滑推离控制点）：
+    # 依据：《汉书·西域传》「属都护」诸国范围及谭其骧《中国历史地图集》第二册《西域都护府》（图2-21/22）与《东汉·西域》（图2-49/50）。
+    # 东界过玉门关(93.85,40.4)，东北止于巴里坤（蒲类），北界沿天山北麓东段至约84E（含乌贪訾离，地望有争议，暂依天山北麓东段画），
+    # 再沿天山脊线向西南收至葱岭，南沿昆仑—阿尔金山北麓；乌孙与康居均在框外（《汉书·西域传》：「都护督察乌孙、康居诸外国动静」）。
+    protectorate_pts = [
+        (73.6, 39.2), (73.9, 37.6), (75.2, 36.6), (77.6, 36.4), (80.5, 36.2),
+        (84.0, 36.3), (87.0, 36.6), (89.5, 37.4), (91.5, 38.3), (93.0, 39.2),
+        (93.8, 39.6), (93.85, 40.4), (93.9, 41.6), (93.9, 43.0), (93.6, 44.2),
+        (92.0, 44.6), (90.2, 44.5), (88.0, 44.3), (86.0, 44.5), (84.3, 44.6),
+        (83.6, 43.2), (81.0, 42.4), (78.5, 41.7), (76.0, 41.0), (74.3, 40.6),
+        (73.5, 39.6),
+    ]
+    protectorate_hull = clean_poly(Polygon(protectorate_pts), tol=0.02, min_area=1.0)
+    # 保证车师前国、车师后国与蒲类均在都护府/长史府外框内（《汉书·西域传》；谭图第二册《西域都护府》）
+    tpl["jushi"] = clean_poly(tpl["jushi"].intersection(protectorate_hull), tol=0.02, min_area=0.08)
+
+    tpl["protectorate_full"] = clean_poly(
+        protectorate_hull.difference(tpl["dayuan"]).difference(tpl["kangju"]).difference(balkhash),
+        tol=0.025, min_area=1.0,
+    )
+    tpl["protectorate_changshi"] = tpl["protectorate_full"]
+
+    # 北疆准噶尔—阿尔泰南麓（《汉书·匈奴传》；谭其骧《中国历史地图集》第二册《西汉时期全图》/《匈奴》：
+    # 匈奴西界抵阿尔泰—准噶尔，与乌孙相邻；草原过渡带边界为示意，允许保留过渡留白）
+    tpl["junggar_xiongnu"] = smooth_ctrl_poly([
+        (79.5, 44.2), (79.8, 47.6), (86.0, 49.0), (93.8, 46.5),
+        (95.2, 43.5), (90.5, 44.2), (85.5, 44.4), (81.8, 44.0),
     ])
-    tpl["protectorate_changshi"] = clean_poly(changshi_hull, tol=0.025, min_area=1.0)
 
     # 匈奴僮仆都尉（冒顿至宣帝前 -200 ~ -61）：居焉耆危须尉犁间赋税诸国
     tongpu_hull = smooth_ctrl_poly([
@@ -350,12 +386,6 @@ def build_terrain_templates(lons: np.ndarray, lats: np.ndarray, elev: np.ndarray
         (93.5, 40.0), (89.5, 38.8), (84.0, 39.8), (78.5, 39.5),
     ])
     tpl["xiongnu_tongpu"] = clean_poly(tongpu_hull, tol=0.03, min_area=1.0)
-
-    # 康居（锡尔河中游塔什干—塔拉斯草原绿洲带）
-    tpl["kangju"] = smooth_ctrl_poly([
-        (64.2, 41.5), (63.8, 44.6), (67.5, 46.2), (72.2, 45.2),
-        (73.8, 43.2), (71.5, 41.6), (68.5, 40.6), (65.8, 40.8),
-    ])
 
     # 西羌诸部（河曲—青海湖—湟水高原）
     tpl["qiang"] = smooth_ctrl_poly([
@@ -386,9 +416,9 @@ def build_terrain_templates(lons: np.ndarray, lats: np.ndarray, elev: np.ndarray
         (116.8, 40.8), (117.5, 43.6), (121.8, 43.8), (122.2, 41.4), (119.2, 40.5),
     ])
 
-    # 秦始皇北收河南地（河套九原郡）与南平百越（南海、桂林、象三郡）增量区
+    # 秦始皇北收河南地（河套九原郡，包住朔方、五原、云中）与南平百越（南海、桂林、象三郡）增量区
     tpl["qin_hetao"] = smooth_ctrl_poly([
-        (106.4, 37.8), (106.8, 41.1), (110.2, 41.1), (111.6, 40.2), (111.2, 38.2), (108.5, 37.4),
+        (106.4, 37.8), (106.8, 41.2), (111.8, 41.1), (112.2, 39.8), (111.2, 38.2), (108.5, 37.4),
     ])
     tpl["qin_lingnan"] = clean_poly(smooth_ctrl_poly([
         (105.2, 18.2), (105.8, 22.8), (108.5, 25.6), (112.5, 25.8),
@@ -702,7 +732,7 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
         ]).intersection(land_ea), tol=0.02)
         nanyue = clean_poly(query_clio_poly(pols, "Nanyue", -115).intersection(land_ea).difference(whan_115), tol=0.02)
         minyue = clean_poly(query_clio_poly(pols, "Minyue", -115).intersection(land_ea).difference(whan_115), tol=0.02)
-        xiongnu_115 = clean_poly(query_clio_poly(pols, "Xiongnu", -100).difference(whan_115).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]), tol=0.025)
+        xiongnu_115 = clean_poly(unary_union([query_clio_poly(pols, "Xiongnu", -100), tpl["junggar_xiongnu"]]).difference(whan_115).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]).difference(tpl["balkhash"]), tol=0.025)
         reg_direct.extend([
             ("Western Han", "西汉", whan_115, -202, 8, "长安", "empire", "Western_Han", "Q7209"),
             ("Nanyue", "南越国", nanyue, -204, -111, "番禺", "kingdom", "Nanyue", "Q827040"),
@@ -717,16 +747,27 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
             ("Buyeo", "夫余", tpl["buyeo"], -239, 494, "夫余城", "kingdom", "Buyeo", "Q28044"),
             ("Western Qiang", "西羌", tpl["qiang"], -300, 220, "赐支河曲", "tribal-confederacy", "Qiang_people", "Q841362"),
         ])
+        # 《汉书·西域传》：「僮仆都尉，使领西域，常居焉耆、危须、尉犁间，赋税诸国」；前60年日逐王降汉后罢
+        oasis_subject = "匈奴僮仆都尉"
+        f_tp = make_feat(
+            "Xiongnu Slave Commandant", "匈奴僮仆都尉辖区", tpl["xiongnu_tongpu"],
+            -177, -60, capital="焉耆危须间", ptype="protectorate", ctrl="protectorate",
+            subject_to="匈奴", region="Western Regions", wiki="Xiongnu", wikidata="Q188836",
+            source="《汉书·西域传》：僮仆都尉使领西域，常居焉耆、危须、尉犁间，赋税诸国；前60年日逐王降汉后罢",
+        )
+        if f_tp:
+            reg_overlay.append(f_tp)
 
     elif year == -100:
         # 汉武帝平南越、灭卫满朝鲜置汉四郡、开西南夷、贰师伐大宛后轮台渠犁屯田
         whan_100 = clean_poly(unary_union([
             han_with_south.intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
             korea_4_cmd,
             tpl["hainan"],
         ]).intersection(land_ea), tol=0.02)
-        xiongnu_100 = clean_poly(query_clio_poly(pols, "Xiongnu", -100).difference(whan_100).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]), tol=0.025)
+        xiongnu_100 = clean_poly(unary_union([query_clio_poly(pols, "Xiongnu", -100), tpl["junggar_xiongnu"]]).difference(whan_100).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]).difference(tpl["balkhash"]), tol=0.025)
         reg_direct.extend([
             ("Western Han", "西汉", whan_100, -202, 8, "长安", "empire", "Western_Han", "Q7209"),
             ("Xiongnu", "匈奴", xiongnu_100, -209, 48, "漠北单于庭", "khaganate", "Xiongnu", "Q188836"),
@@ -737,21 +778,31 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
             ("Buyeo", "夫余", tpl["buyeo"], -239, 494, "夫余城", "kingdom", "Buyeo", "Q28044"),
             ("Western Qiang", "西羌", tpl["qiang"], -300, 220, "赐支河曲", "tribal-confederacy", "Qiang_people", "Q841362"),
         ])
+        # 《汉书·西域传》：僮仆都尉前60年日逐王降汉后才罢
+        oasis_subject = "匈奴僮仆都尉"
+        f_tp = make_feat(
+            "Xiongnu Slave Commandant", "匈奴僮仆都尉辖区", tpl["xiongnu_tongpu"],
+            -177, -60, capital="焉耆危须间", ptype="protectorate", ctrl="protectorate",
+            subject_to="匈奴", region="Western Regions", wiki="Xiongnu", wikidata="Q188836",
+            source="《汉书·西域传》：僮仆都尉使领西域，常居焉耆、危须、尉犁间，赋税诸国；前60年日逐王降汉后罢",
+        )
+        if f_tp:
+            reg_overlay.append(f_tp)
 
     elif year in (-60, -1):
-        # 神爵二年(-60)郑吉始任西域都护，治乌垒城：东侧为西汉实控郡国，西侧为西域都护府统辖区
+        # 神爵二年(-60)郑吉始任西域都护，治乌垒城：东侧为西汉实控郡国（含河套朔方/云中），西侧为西域都护府统辖区
         whan_direct = clean_poly(unary_union([
             han_peak_raw.intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
             tpl["hainan"] if year == -60 else Polygon(),
         ]).intersection(land_ea), tol=0.02)
-        xn_raw = query_clio_poly(pols, "Xiongnu", year)
-        xn_clean = clean_poly(xn_raw.difference(whan_direct).difference(tpl["protectorate_full"]).difference(tpl["wusun_ili"]), tol=0.025)
+        xn_raw = unary_union([query_clio_poly(pols, "Xiongnu", year), tpl["junggar_xiongnu"]])
+        xn_clean = clean_poly(xn_raw.difference(whan_direct).difference(tpl["protectorate_full"]).difference(tpl["wusun_ili"]).difference(tpl["balkhash"]), tol=0.025)
         xn_ctrl = "tributary" if year == -1 else "direct"
         xn_sub = "西汉" if year == -1 else ""
         reg_direct.extend([
             ("Western Han", "西汉", whan_direct, -202, 8, "长安", "empire", "Western_Han", "Q7209"),
-            ("Wusun", "乌孙", tpl["wusun_ili"], -177, 430, "赤谷城", "kingdom", "Wusun", "Q634420"),
             ("Dayuan", "大宛", tpl["dayuan"], -250, 260, "贵山城", "kingdom", "Dayuan", "Q1059959"),
             ("Kangju", "康居", tpl["kangju"], -250, 320, "卑阗城", "kingdom", "Kangju", "Q1062004"),
             ("Buyeo", "夫余", tpl["buyeo"], -239, 494, "夫余城", "kingdom", "Buyeo", "Q28044"),
@@ -775,14 +826,28 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
         )
         if f_prot:
             reg_overlay.append(f_prot)
+        f_wusun = make_feat(
+            "Wusun", "乌孙", clean_poly(tpl["wusun_ili"].difference(tpl["kangju"]), tol=0.02),
+            -177, 430, capital="赤谷城", ptype="kingdom", ctrl="direct",
+            subject_to="西域都护府", region="Western Regions",
+            wiki="Wusun", wikidata="Q634420",
+            source="MAPDEX 秦汉西域精修层 · 受都护督察（《汉书·西域传》：都护督察乌孙、康居诸外国动静；谭其骧《中国历史地图集》第二册《西域都护府》）",
+        )
+        if f_wusun:
+            reg_overlay.append(f_wusun)
 
     elif year == 15:
-        # 王莽新朝天凤二年：焉耆攻杀都护但钦，西域断绝，匈奴复盛
+        # 王莽新朝天凤二年：焉耆攻杀都护但钦，西域断绝，匈奴复盛；河套朔方/五原仍在汉/新朝境内（前127年置郡）
         xin = clean_poly(unary_union([
             query_clio_poly(pols, "Xin Dynasty", 15).intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
         ]).intersection(land_ea), tol=0.02)
-        xn_15 = clean_poly(query_clio_poly(pols, "Xiongnu", 15).difference(xin).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]), tol=0.025)
+        # 谭图第二册《西汉时期全图》/《匈奴》：匈奴西界抵阿尔泰—准噶尔，与乌孙相邻
+        xn_15 = clean_poly(
+            unary_union([query_clio_poly(pols, "Xiongnu", 15), tpl["junggar_xiongnu"]]).difference(xin).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]).difference(tpl["balkhash"]),
+            tol=0.025,
+        )
         reg_direct.extend([
             ("Xin Dynasty", "新朝", xin, 9, 23, "常安（长安）", "empire", "Xin_dynasty", "Q504769"),
             ("Xiongnu", "匈奴", xn_15, -209, 48, "单于庭", "khaganate", "Xiongnu", "Q188836"),
@@ -794,12 +859,16 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
         ])
 
     elif year == 40:
-        # 东汉光武帝建武十六年：闭玉门关休养生息，莎车王贤称霸西域南道
+        # 东汉光武帝建武十六年：闭玉门关休养生息，莎车王贤称霸西域南道；《续汉书·郡国志》并州仍领朔方、五原、云中
         ehan_40 = clean_poly(unary_union([
             query_clio_poly(pols, "Han Dynasty", 40).intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
         ]).intersection(land_ea), tol=0.02)
-        xn_40 = clean_poly(query_clio_poly(pols, "Xiongnu", 40).difference(ehan_40).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]), tol=0.025)
+        xn_40 = clean_poly(
+            unary_union([query_clio_poly(pols, "Xiongnu", 40), tpl["junggar_xiongnu"]]).difference(ehan_40).difference(tpl["wusun_ili"]).difference(tpl["protectorate_full"]).difference(tpl["balkhash"]),
+            tol=0.025,
+        )
         reg_direct.extend([
             ("Eastern Han", "东汉", ehan_40, 25, 220, "洛阳", "empire", "Eastern_Han", "Q7209"),
             ("Xiongnu", "匈奴", xn_40, -209, 48, "单于庭", "khaganate", "Xiongnu", "Q188836"),
@@ -816,14 +885,14 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
         ehan_100 = clean_poly(unary_union([
             query_clio_poly(pols, "Han Dynasty", 100).intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
         ]).intersection(land_ea), tol=0.02)
         sxn = clean_poly(query_clio_poly(pols, "Southern Xiongnu", 100), tol=0.02)
         ehan_100 = clean_poly(ehan_100.difference(sxn), tol=0.02)
-        nxn = clean_poly(query_clio_poly(pols, "Xiongnu", 100).difference(ehan_100).difference(tpl["protectorate_full"]).difference(tpl["wusun_ili"]), tol=0.025)
+        nxn = clean_poly(unary_union([query_clio_poly(pols, "Xiongnu", 100), tpl["junggar_xiongnu"]]).difference(ehan_100).difference(tpl["protectorate_full"]).difference(tpl["wusun_ili"]).difference(tpl["balkhash"]), tol=0.025)
         reg_direct.extend([
             ("Eastern Han", "东汉", ehan_100, 25, 220, "洛阳", "empire", "Eastern_Han", "Q7209"),
             ("Northern Xiongnu", "北匈奴", nxn, 48, 155, "金微山北", "khaganate", "Northern_Xiongnu", "Q188836"),
-            ("Wusun", "乌孙", tpl["wusun_ili"], -177, 430, "赤谷城", "kingdom", "Wusun", "Q634420"),
             ("Dayuan", "大宛", tpl["dayuan"], -250, 260, "贵山城", "kingdom", "Dayuan", "Q1059959"),
             ("Kangju", "康居", tpl["kangju"], -250, 320, "卑阗城", "kingdom", "Kangju", "Q1062004"),
             ("Buyeo", "夫余", tpl["buyeo"], -239, 494, "夫余城", "kingdom", "Buyeo", "Q28044"),
@@ -847,12 +916,22 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
         )
         if f_prot:
             reg_overlay.append(f_prot)
+        f_wusun = make_feat(
+            "Wusun", "乌孙", clean_poly(tpl["wusun_ili"].difference(tpl["kangju"]), tol=0.02),
+            -177, 430, capital="赤谷城", ptype="kingdom", ctrl="direct",
+            subject_to="西域都护府", region="Western Regions",
+            wiki="Wusun", wikidata="Q634420",
+            source="MAPDEX 秦汉西域精修层 · 受都护督察（《汉书·西域传》：都护督察乌孙、康居诸外国动静；谭其骧《中国历史地图集》第二册《东汉·西域》）",
+        )
+        if f_wusun:
+            reg_overlay.append(f_wusun)
 
     elif year == 150:
-        # 东汉和平元年：班勇复通西域后改设西域长史府屯柳中；北方檀石槐鲜卑汗国崛起
+        # 东汉和平元年：班勇复通西域后改设西域长史府屯柳中；北方檀石槐鲜卑汗国崛起；并州仍领河套朔方/五原/云中
         ehan_150 = clean_poly(unary_union([
             query_clio_poly(pols, "Han Dynasty", 150).intersection(east_of_yumen),
             tpl["hexi"],
+            tpl["qin_hetao"],
         ]).intersection(land_ea), tol=0.02)
         xianbei_150 = clean_poly(unary_union([
             query_clio_poly(pols, "Xianbei", 197),  # 檀石槐统一漠北东西万四千里轮廓
@@ -883,6 +962,7 @@ def build_slice(year: int, pols: list[dict], tpl: dict, land_ea, zh_dict: dict) 
             query_clio_poly(pols, "Han Dynasty", 200).intersection(east_of_yumen),
             query_clio_poly(pols, "Cao Cao", 200),
             tpl["hexi"],
+            tpl["qin_hetao"],
         ]).intersection(land_ea), tol=0.02)
 
         warlord_zones = [

@@ -158,6 +158,12 @@ function validateFile(absPath) {
       }
     }
 
+    if (p.era_years !== undefined) {
+      if (!Array.isArray(p.era_years) || !p.era_years.length || !p.era_years.every(Number.isInteger)) {
+        err.push(tag + '：era_years 必须是非空整数数组（对应 data/eras/index.json 的切片年份 y）。');
+      }
+    }
+
     const src = String(p.source || '').trim();
     if (src.length < 6) err.push(tag + '：source 要写清依据（图册页码 / 实测记录 / 文献条目），现在只有 "' + src + '"。');
 
