@@ -613,7 +613,7 @@ def apply_year_patches(
                         touched_names.add(target_nm)
                         print(f"  ✂ 从 {target_nm} 扣减 {nm}: 顶点 {old_v} -> {count_vertices(tgd)} | _a={ta}")
 
-        if args.clip_neighbors and e["clip_neighbors"] and str(p_patch.get("ctrl") or "direct") != "protectorate":
+        if args.clip_neighbors and e["clip_neighbors"] and str(p_patch.get("ctrl") or "direct") == "direct":
             refined_geoms_for_clip.append((nm, final_shape))
 
     if unmatched:
