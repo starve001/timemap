@@ -80,6 +80,12 @@ public class ApiController {
         return serve(store.geography(), inm);
     }
 
+    /** 农民起义与叛乱政权动态阴影叠加层（data/eras/uprisings.geojson） */
+    @GetMapping(value = {"/api/uprisings", "/api/uprisings.json"}, produces = "application/geo+json;charset=UTF-8")
+    public ResponseEntity<byte[]> uprisings(@RequestHeader(value = "If-None-Match", required = false) String inm) {
+        return serve(store.uprisings(), inm);
+    }
+
     /** 自托管 Natural Earth 纯自然矢量底图（兼容 MapLibre Worker 的 Accept: application/json） */
     @GetMapping(value = "/api/basemap/natural-earth.geojson",
             produces = {"application/geo+json;charset=UTF-8", "application/json;charset=UTF-8"})

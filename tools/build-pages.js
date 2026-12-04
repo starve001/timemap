@@ -66,6 +66,13 @@ if (fs.existsSync(path.join(ROOT, 'data/geography.json'))) {
   fs.copyFileSync(path.join(ROOT, 'data/geography.json'), path.join(API, 'geography.json'));
 }
 
+// 农民起义与叛乱政权动态阴影叠加层（缺失则前端降级）
+const UPRISINGS_FILE = path.join(ROOT, 'data/eras/uprisings.geojson');
+if (fs.existsSync(UPRISINGS_FILE)) {
+  fs.copyFileSync(UPRISINGS_FILE, path.join(API, 'uprisings.json'));
+  fs.copyFileSync(UPRISINGS_FILE, path.join(API, 'uprisings'));
+}
+
 // 自托管 Natural Earth 自然矢量底图与暗色地形晕渲瓦片
 const BASEMAP_DIR = path.join(ROOT, 'data/basemap');
 if (fs.existsSync(BASEMAP_DIR)) {

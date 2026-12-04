@@ -162,6 +162,23 @@ public class DataStore {
         return read(p, "geography.json");
     }
 
+    /** 起义/叛乱动态控制区叠加层（data/eras/uprisings.geojson；缺失时返回空集） */
+    public Cached uprisings() {
+        Path p = dataDir.resolve("eras").resolve("uprisings.geojson");
+        if (!Files.exists(p)) {
+            try {
+                ObjectNode fc = mapper.createObjectNode();
+                fc.put("type", "FeatureCollection");
+                fc.set("features", mapper.createArrayNode());
+                byte[] body = mapper.writeValueAsBytes(fc);
+                return new Cached(body, 0, body.length);
+            } catch (IOException e) {
+                throw new UncheckedIOException("构造空起义数据失败", e);
+            }
+        }
+        return read(p, "eras/uprisings.geojson");
+    }
+
     /** 自托管 Natural Earth 自然矢量底图（缺失时返回 null，由控制器返回 404） */
     public Cached basemapVector() {
         Path p = dataDir.resolve("basemap").resolve("natural-earth.geojson");

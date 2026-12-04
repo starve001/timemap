@@ -176,6 +176,18 @@ def main() -> int:
         if isinstance(sy, int) and isinstance(ey, int) and ey < sy:
             errors.append(f"[geography] {p.get('name')}: end({ey}) < start({sy})")
 
+    uprisings_path = ROOT / "data/eras/uprisings.geojson"
+    if uprisings_path.is_file():
+        ufc = json.loads(uprisings_path.read_text(encoding="utf-8"))
+        for idx, f in enumerate(ufc.get("features", []), 1):
+            p = f.get("properties", {})
+            sy, ey = p.get("start_year"), p.get("end_year")
+            ctrl = p.get("ctrl")
+            if ctrl not in ("uprising", "rebel"):
+                errors.append(f"[uprisings] #{idx}({p.get('id')}): 非法 ctrl={ctrl}")
+            if not isinstance(sy, int) or not isinstance(ey, int) or ey < sy:
+                errors.append(f"[uprisings] #{idx}({p.get('id')}): 非法起止年 [{sy}, {ey}]")
+
     # 6. events.json 与切片对齐统计
     events = json.loads((ROOT / "events.json").read_text(encoding="utf-8"))
     abs_diffs = [abs(int(ev["year"]) - int(pick_era(eras, int(ev["year"]))["y"])) for ev in events]

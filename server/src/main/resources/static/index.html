@@ -1228,6 +1228,7 @@ body.ed-on .ed-card { display: flex; }
       <span>
         <button class="layer-btn" id="focusToggle" title="只显示当前年份±50年的事件">◎ 聚焦当前</button>
         <button class="layer-btn" id="erasToggle" title="叠加当前年代的政权版图（实控疆域 / 都护统辖 / 羁縻藩属，随时间轴自动切换）">🏛 政权版图</button>
+        <button class="layer-btn on" id="uprisingToggle" style="display:none" title="叠加农民起义与叛乱割据政权动态阴影控制区（朱红斜纹=农民起义/光复，琥珀网格=宗室/藩镇叛乱）">⚑ 起义/叛乱</button>
         <button class="layer-btn on" id="geoToggle" style="display:none" title="叠加历史河道、运河、古湖泽（罗布泊/居延海/云梦泽等随年代演替）与山脉注记">💧 河渠山川</button>
         <button class="layer-btn" id="terrainToggle" title="开启三维高程地形与倾斜俯瞰视角（右键或 Ctrl+拖拽可旋转俯仰观察河西走廊、天山葱岭等山川形势）">🏔 3D地形</button>
         <button class="layer-btn" id="modernToggle" title="按需叠加现代国界与地名参考（CARTO 暗色，古今对照用，默认关闭）">🗺 现代参考</button>
@@ -2604,9 +2605,11 @@ function writeHash() {
     let q = 'y=' + encodeURIComponent(cy);
     if (!all) q += '&c=' + encodeURIComponent(cats);
     const gf = mapHooks.geoFlag ? mapHooks.geoFlag() : null;
+    const uf = mapHooks.uprisingFlag ? mapHooks.uprisingFlag() : null;
     if (mh) {
       q += '&map=' + mh; // 仅数字/点/斜杠，hash 内合法且可读
       if (ef === '0') q += '&e=0'; // 关闭状态才写入，缺省=开启
+      if (uf === '0') q += '&u=0'; // 起义/叛乱阴影层：缺省开启，u=0 关闭
       if (gf === '0') q += '&g=0'; // 河渠山川同规则
       if (ff) q += '&f=' + encodeURIComponent(ff);
       if (tf === '1') q += '&t=1'; // 3D 地形：默认关闭，开启时写入
@@ -2614,9 +2617,9 @@ function writeHash() {
       if (grf === '1') q += '&gr=1'; // 分级经纬网：默认关闭，开启时写入
     } else {
       // 地图模块未就绪（顶层 await 的降级加载可拖数秒）：hook 全空，
-      // 保留原 hash 里的 map/e/f/g/t/m/gr，别把深链抹成只有 y
+      // 保留原 hash 里的 map/e/u/f/g/t/m/gr，别把深链抹成只有 y
       const cur = location.hash.replace(/^#/, '');
-      ['map', 'e', 'f', 'g', 't', 'm', 'gr'].forEach(k => {
+      ['map', 'e', 'u', 'f', 'g', 't', 'm', 'gr'].forEach(k => {
         const m = cur.match(new RegExp('(?:^|&)' + k + '=([^&]*)'));
         if (m) q += '&' + k + '=' + m[1];
       });
@@ -3172,6 +3175,10 @@ if (maplibregl) {
     try { return new URLSearchParams(location.hash.replace(/^#/, '')).get('g') !== '0'; } // 河渠山川：缺省开，g=0 关
     catch (_) { return true; }
   })();
+  const uprisingRequested = (() => {
+    try { return new URLSearchParams(location.hash.replace(/^#/, '')).get('u') !== '0'; } // 起义/叛乱阴影：缺省开，u=0 关
+    catch (_) { return true; }
+  })();
   const modernRequested = (() => {
     try { return new URLSearchParams(location.hash.replace(/^#/, '')).get('m') === '1'; } // 现代参考底图：缺省关，m=1 开
     catch (_) { return false; }
@@ -3314,7 +3321,7 @@ if (maplibregl) {
 
   // 所有共享状态集中前置声明，防止内联样式早触发 style.load 时出现 TDZ
   const EMPTY_FC = { type: 'FeatureCollection', features: [] };
-  const OWN_SOURCES = new Set(['cities', 'eras', 'eras-labels', 'contribs', 'geo', 'edit-grid', 'edit-grid-labels', 'ed-ref', 'ed-work', 'ed-verts']);
+  const OWN_SOURCES = new Set(['cities', 'eras', 'eras-labels', 'uprisings', 'uprisings-labels', 'contribs', 'geo', 'edit-grid', 'edit-grid-labels', 'ed-ref', 'ed-work', 'ed-verts']);
   let mapReady = false;
   let basemapMode = 'ne-relief'; // 'ne-relief' | 'ne-vector' | 'fallback'
   let modernOn = modernRequested;
@@ -3336,6 +3343,7 @@ if (maplibregl) {
 
   let focusOn = focusRequested;
   let erasOn = erasRequested, erasManifest = null, erasLoadedYear = null, erasLoading = null, hoverEraId = null;
+  let uprisingsOn = uprisingRequested, uprisingsFC = null, uprisingsShownYear = null, hoverUprisingId = null, uprisingTipShown = false;
   let contribsFC = null, contribsShownYear = null, contribsShownKey = null, contribTipShown = false;
   let geoOn = geoRequested, geoFC = null, geoShownYear = null, geoTipShown = false;
   let citiesSig = '', citiesYear = null;
@@ -3516,22 +3524,29 @@ if (maplibregl) {
     return { width: px, height: px, data: new Uint8Array(img.data) };
   }
 
-  // 生成 32x32 细斜纹图案（供都护府 / 军政统辖 / 羁縻藩属区域做古地图斜线肌理渲染）
-  function makeProtHatchImage() {
+  // 生成 32x32 细斜纹/网格图案（都护府 +45° 鎏金；农民起义 -45° 朱红；叛乱割据 琥珀斜网格）
+  function makeHatchImage({ stroke = 'rgba(226, 190, 110, 0.36)', step = 8, width = 1.35, dir = 1, cross = false } = {}) {
     const sz = 32;
     const cv = document.createElement('canvas');
     cv.width = sz; cv.height = sz;
     const ctx = cv.getContext('2d');
-    ctx.strokeStyle = 'rgba(226, 190, 110, 0.36)';
-    ctx.lineWidth = 1.35;
-    for (let k = -sz; k < sz * 2; k += 8) {
-      ctx.beginPath();
-      ctx.moveTo(k, sz);
-      ctx.lineTo(k + sz, 0);
-      ctx.stroke();
-    }
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width;
+    const drawDiag = (d) => {
+      for (let k = -sz; k < sz * 2; k += step) {
+        ctx.beginPath();
+        if (d >= 0) { ctx.moveTo(k, sz); ctx.lineTo(k + sz, 0); }
+        else { ctx.moveTo(k, 0); ctx.lineTo(k + sz, sz); }
+        ctx.stroke();
+      }
+    };
+    drawDiag(dir);
+    if (cross) drawDiag(-dir);
     const img = ctx.getImageData(0, 0, sz, sz);
     return { width: sz, height: sz, data: new Uint8Array(img.data) };
+  }
+  function makeProtHatchImage() {
+    return makeHatchImage({ stroke: 'rgba(226, 190, 110, 0.36)', step: 8, width: 1.35, dir: 1, cross: false });
   }
 
   function ensureCitiesLayer() {
@@ -3663,10 +3678,12 @@ if (maplibregl) {
     citiesYear = null;
     citiesSig = '';
     erasLoadedYear = null;
+    uprisingsShownYear = null;
     contribsShownYear = null;
     contribsShownKey = null;
     geoShownYear = null;
     hoverEraId = null;
+    hoverUprisingId = null;
   }
 
   function clearEraHover() {
@@ -3674,6 +3691,23 @@ if (maplibregl) {
       try { map.setFeatureState({ source: 'eras', id: hoverEraId }, { hover: false }); } catch (_) {}
     }
     hoverEraId = null;
+  }
+
+  function clearUprisingHover() {
+    if (hoverUprisingId != null && map.getSource('uprisings')) {
+      try { map.setFeatureState({ source: 'uprisings', id: hoverUprisingId }, { hover: false }); } catch (_) {}
+    }
+    hoverUprisingId = null;
+  }
+
+  function formatUprisingTipDetails(p, y2s) {
+    return [
+      p.against ? `对抗 ${p.against}` : '',
+      p.start_year != null && p.end_year != null ? `存续 ${y2s(p.start_year)}–${y2s(p.end_year)} 年` : '',
+      p.leader ? `领袖 ${p.leader}` : '',
+      p.capital ? `核心/都城 ${p.capital}` : '',
+      p.stage || '',
+    ].filter(Boolean).join(' · ');
   }
 
   function formatEraTipDetails(p, y2s) {
@@ -3713,6 +3747,7 @@ if (maplibregl) {
 
     // 2. 政权版图（固定与悬停共用 #mapTip，钉住态不受悬停覆盖）
     map.on('mousemove', 'eras-fill', (e) => {
+      if (uprisingsOn && map.getLayer('uprisings-fill') && map.queryRenderedFeatures(e.point, { layers: ['uprisings-fill'] }).length) return;
       const f = e.features && e.features[0];
       if (!f || f.id == null) return;
       map.getCanvas().style.cursor = 'pointer';
@@ -3736,6 +3771,32 @@ if (maplibregl) {
     });
     map.on('mouseleave', 'eras-fill', () => {
       clearEraHover();
+      map.getCanvas().style.cursor = '';
+      if (!tipPinned) hideMapTip();
+    });
+
+    // 2b. 农民起义与叛乱政权阴影叠加层
+    map.on('mousemove', 'uprisings-fill', (e) => {
+      const f = e.features && e.features[0];
+      if (!f || f.id == null) return;
+      map.getCanvas().style.cursor = 'pointer';
+      clearEraHover();
+      if (map.getSource('uprisings')) {
+        if (hoverUprisingId != null && hoverUprisingId !== f.id) {
+          try { map.setFeatureState({ source: 'uprisings', id: hoverUprisingId }, { hover: false }); } catch (_) {}
+        }
+        hoverUprisingId = f.id;
+        try { map.setFeatureState({ source: 'uprisings', id: hoverUprisingId }, { hover: true }); } catch (_) {}
+      }
+      if (tipPinned) return;
+      uprisingTipShown = true;
+      const p = f.properties || {};
+      const hdr = p.ctrl === 'rebel' ? '叛乱割据政权' : '农民起义控制区';
+      showMapTipContent(hdr, p.name_zh || p.NAME || '（未命名）', formatUprisingTipDetails(p, y2s), e.point);
+    });
+    map.on('mouseleave', 'uprisings-fill', () => {
+      clearUprisingHover();
+      uprisingTipShown = false;
       map.getCanvas().style.cursor = '';
       if (!tipPinned) hideMapTip();
     });
@@ -4155,10 +4216,17 @@ if (maplibregl) {
       if (!map.hasImage('sym-2')) map.addImage('sym-2', makeSymImage('◎', '#b9c2d4', 15), { pixelRatio: 2 });
       if (!map.hasImage('sym-1')) map.addImage('sym-1', makeSymImage('●', '#8a93a8', 11), { pixelRatio: 2 });
       if (!map.hasImage('prot-hatch')) map.addImage('prot-hatch', makeProtHatchImage(), { pixelRatio: 2 });
+      if (!map.hasImage('uprising-hatch')) {
+        map.addImage('uprising-hatch', makeHatchImage({ stroke: 'rgba(235, 96, 72, 0.68)', step: 7, width: 1.9, dir: -1, cross: false }), { pixelRatio: 2 });
+      }
+      if (!map.hasImage('rebel-hatch')) {
+        map.addImage('rebel-hatch', makeHatchImage({ stroke: 'rgba(232, 152, 68, 0.58)', step: 9, width: 1.45, dir: -1, cross: true }), { pixelRatio: 2 });
+      }
 
       // 按固定 Z-order 重建所有典藏叠加层：
-      // 底图自然层 → eras-fill/hatch/outline → geo-* → contribs-* → modern-ref-* → cities-sym → ne-river-labels → geo-labels → eras-labels-sym → ed-*
+      // 底图自然层 → eras-fill/hatch/outline → uprisings-* → geo-* → contribs-* → modern-ref-* → cities-sym → ne-river-labels → geo-labels → eras-labels-sym → uprisings-labels-sym → ed-*
       ensureErasLayers();
+      if (uprisingsFC) ensureUprisingsLayers();
       if (geoFC) ensureGeoLayers();
       if (contribsFC) ensureContribsLayers();
       ensureCitiesLayer();
@@ -4187,6 +4255,7 @@ if (maplibregl) {
       updateBasemapAttribution();
       if (mapHooks.sync) mapHooks.sync(true);
       setEras(erasOn);
+      if (uprisingsFC) updateUprisings(true);
       if (geoFC) updateGeography(true);
       if (contribsFC) updateContribs(true);
       updateCities();
@@ -4217,6 +4286,7 @@ if (maplibregl) {
   // 初始化工具栏按钮状态
   if (focusOn) document.getElementById('focusToggle')?.classList.add('on');
   document.getElementById('erasToggle')?.classList.toggle('on', erasOn);
+  document.getElementById('uprisingToggle')?.classList.toggle('on', uprisingsOn);
   document.getElementById('geoToggle')?.classList.toggle('on', geoOn);
   document.getElementById('terrainToggle')?.classList.toggle('on', terrainOn);
   document.getElementById('modernToggle')?.classList.toggle('on', modernOn);
@@ -4323,7 +4393,7 @@ if (maplibregl) {
   /* ---------- 挂载双向联动钩子 ---------- */
   mapHooks.sync = () => {
     if (!mapReady) return;
-    updateEra(); updateCities(); updateContribs(); updateGeography();
+    updateEra(); updateUprisings(); updateCities(); updateContribs(); updateGeography();
   };
 
   mapHooks.sliceInfo = () => {
@@ -4359,6 +4429,8 @@ if (maplibregl) {
       if (wantTerrain !== terrainOn) setTerrainMode(wantTerrain, false);
       const wantGrid = sp.get('gr') === '1';
       if (wantGrid !== gridOn) setGridMode(wantGrid, { silentHash: true });
+      const wantUprising = sp.get('u') !== '0';
+      if (wantUprising !== uprisingsOn) setUprisings(wantUprising, { silentHash: true });
       if (!mh) return;
       const [z, lon, lat] = mh.split('/').map(Number);
       if ([z, lon, lat].every(v => typeof v === 'number' && isFinite(v))) {
@@ -4398,12 +4470,21 @@ if (maplibregl) {
   const unpinTip = () => { tipPinned = false; hideMapTip(); };
   map.on('click', (e) => {
     if (document.body.classList.contains('ed-on')) return;
+    const y2s = v => v == null ? '' : (v < 0 ? `前${-v}` : `${v}`);
+    const uHits = (uprisingsOn && map.getLayer('uprisings-fill'))
+      ? map.queryRenderedFeatures(e.point, { layers: ['uprisings-fill'] }) : [];
+    if (uHits.length) {
+      const p = uHits[0].properties || {};
+      const hdr = p.ctrl === 'rebel' ? '叛乱割据政权' : '农民起义控制区';
+      showMapTipContent(hdr, p.name_zh || p.NAME || '（未命名）', formatUprisingTipDetails(p, y2s), e.point);
+      tipPinned = true;
+      return;
+    }
     const hits = map.getLayer('eras-fill')
       ? map.queryRenderedFeatures(e.point, { layers: ['eras-fill'] }) : [];
     if (!hits.length) { if (tipPinned) unpinTip(); return; }
     const p = hits[0].properties || {};
     const era = pickEraYear(currentYear());
-    const y2s = v => v == null ? '' : (v < 0 ? `前${-v}` : `${v}`);
     showMapTipContent(
       era ? `约 ${era.l} 政权疆域` : '政权疆域',
       p._nz || zhPolityName(p.NAME) || p.NAME || '（未命名）',
@@ -4493,17 +4574,21 @@ if (maplibregl) {
           .filter(f => !/(hunter|gather|fisher|farmer|nomad|culture|tribe|peoples|city-states|文化|人群|部落)/i.test(displayZh(f.properties)))
           .sort((a, b) => (b.properties._a || 0) - (a.properties._a || 0));
         // 重点政权保送：秦汉新三国唐宋金西夏辽元明清及西域都护/周边重点政权优先配色与标注
-        const PRIORITY = ['秦朝', '西汉', '东汉', '新朝', '西域都护府', '西域长史府',
-          '刘宋', '南齐', '陈', '北魏', '北齐', '北周', '西梁', '柔然', '突厥', '高车', '勿吉·室韦', '室韦·勿吉', '高句丽',
-          '南宋', '金', '西夏', '辽', '北宋', '唐', '吐蕃', '后突厥', '回鹘', '葛逻禄', '南诏', '渤海', '新罗',
-          '契丹·室韦', '室韦·靺鞨', '黑水靺鞨', '梁（朱温）', '晋（李克用）', '岐（李茂贞）', '卢龙（刘仁恭）', '成德·赵', '义武', '定难', '朔方',
-          '后晋', '后蜀', '南唐', '南汉', '吴越', '闽', '楚', '南平', '鞑靼', '黠戛斯', '高丽',
+        const PRIORITY = ['秦朝', '西汉', '东汉', '新朝', '西域都护府', '西域长史府', '西域诸国', '曹魏', '蜀汉', '东吴', '西晋',
+          '东晋', '前赵', '后赵', '成汉', '前凉', '代', '仇池', '前秦', '前燕', '后燕', '后秦', '西秦', '后凉', '夏', '南燕', '北燕', '西凉', '北凉', '南凉',
+          '刘宋', '南齐', '梁', '陈', '北魏', '东魏', '西魏', '北齐', '北周', '西梁', '柔然', '东突厥', '西突厥', '突厥', '高车', '勿吉·室韦', '室韦·勿吉', '夫余', '高句丽', '爨部',
+          '中华民国', '外蒙古', '清', '南明', '明', '女真', '北元', '瓦剌', '蒙古', '喀尔喀蒙古', '准噶尔', '卫拉特', '和硕特', '吐鲁番', '叶尔羌汗国', '亦力把里', '哈萨克汗国', '大韩帝国', '朝鲜',
+          '元', '大蒙古国', '蒙古帝国', '窝阔台汗国', '察合台汗国', '金帐汗国', '伊利汗国',
+          '南宋', '金', '西夏', '辽', '契丹', '渤海国', '北宋', '西辽', '蒙古·克烈', '黑汗', '西州回鹘', '大越',
+          '唐', '吐蕃', '后突厥', '回鹘', '葛逻禄', '南诏', '大长和', '大义宁', '渤海', '新罗',
+          '契丹·室韦', '室韦·靺鞨', '黑水靺鞨', '梁（朱温）', '晋（李克用）', '岐（李茂贞）', '卢龙（刘仁恭）', '燕（卢龙', '赵（成德', '成德·赵', '义武', '定难', '朔方',
+          '后梁', '后唐', '后晋', '后汉', '后周', '北汉', '吴（杨吴）', '前蜀', '后蜀', '南唐', '南汉', '吴越', '闽', '清源军', '楚', '武平军', '南平', '鞑靼', '黠戛斯', '高丽',
           '大理', '哀牢', '东北诸部', '西羌',
-          '前秦', '东晋', '前凉', '吐谷浑', '高句丽', '南越国', '西楚',
-          '袁绍', '曹操', '孙权', '刘表', '刘璋', '马腾', '张鲁',
+          '吐谷浑', '南越国', '西楚',
+          '袁绍', '曹操', '刘备', '孙策', '孙权', '刘表', '刘璋', '马腾', '张鲁', '公孙度', '公孙康',
           '匈奴', '南匈奴', '北匈奴', '鲜卑', '乌孙', '大宛', '康居', '贵霜帝国', '大月氏',
-          '后汉', '后蜀', '南唐', '南汉', '吴越', '荆南', '甘州回鹘', '高昌回鹘', '于阗', '鄯善', '楼兰', '龟兹', '疏勒', '莎车', '车师', '焉耆', '高丽',
-          '周', '汉', '曹魏', '蜀汉', '东吴', '隋', '秦'];
+          '荆南', '甘州回鹘', '高昌回鹘', '于阗', '鄯善', '楼兰', '龟兹', '疏勒', '莎车', '车师', '焉耆',
+          '周', '汉', '隋', '秦'];
         const chosen = [];
         for (const pr of PRIORITY) {
           const f = validPols.find(x => {
@@ -4732,6 +4817,146 @@ if (maplibregl) {
   }
 
   document.getElementById('erasToggle').addEventListener('click', () => setEras(!erasOn));
+
+  /* ============================================================
+   * 农民起义与叛乱割据动态阴影层（data/eras/uprisings.geojson → /api/uprisings.json）
+   * 独立叠加于时代切片之上，按 [start_year, end_year] 精确到年动态显隐：
+   *   - uprising（农民起义/革命光复）：-45° 朱红斜纹 + 朱砂虚线框
+   *   - rebel（宗室/藩镇/军阀叛乱）：琥珀斜网格 + 琥珀虚线框
+   * 底层朝代疆域完整透显，零重复切片体积膨胀。开关在时间轴右上，hash u=0 关。
+   * ============================================================ */
+  const UPRISING_LAYERS = ['uprisings-fill', 'uprisings-hatch', 'uprisings-outline', 'uprisings-labels-sym'];
+  async function loadUprisings() {
+    try {
+      const r = await fetch(API_BASE + 'uprisings.json');
+      if (!r.ok) return;
+      const fc = await r.json();
+      if (!fc || !Array.isArray(fc.features) || !fc.features.length) return;
+      uprisingsFC = fc;
+      const btn = document.getElementById('uprisingToggle');
+      if (btn) { btn.style.display = ''; btn.classList.toggle('on', uprisingsOn); }
+      if (mapReady) {
+        ensureUprisingsLayers();
+        updateUprisings(true);
+      }
+    } catch (e) {
+      window.__mapErrors.push('uprisings: ' + (e && e.message || e));
+    }
+  }
+  function ensureUprisingsLayers() {
+    if (map.getSource('uprisings')) return;
+    const beforeFill = firstExistingLayer(['geo-lake-fill', 'geo-river-bed', 'contribs-fill', 'modern-ref-borders', 'cities-sym', 'eras-labels-sym', 'geo-labels', 'ed-ref-fill']);
+    const beforeLabel = firstExistingLayer(['ed-ref-fill']);
+    map.addSource('uprisings', { type: 'geojson', data: EMPTY_FC, generateId: true });
+    map.addSource('uprisings-labels', { type: 'geojson', data: EMPTY_FC });
+    map.addLayer({
+      id: 'uprisings-fill', type: 'fill', source: 'uprisings',
+      paint: {
+        'fill-color': ['case', ['==', ['get', 'ctrl'], 'rebel'], '#C97C36', '#CE4B3B'],
+        'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.30, 0.16],
+      },
+    }, beforeFill);
+    map.addLayer({
+      id: 'uprisings-hatch', type: 'fill', source: 'uprisings',
+      paint: {
+        'fill-pattern': ['case', ['==', ['get', 'ctrl'], 'rebel'], 'rebel-hatch', 'uprising-hatch'],
+        'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 1.0, 0.88],
+      },
+    }, beforeFill);
+    map.addLayer({
+      id: 'uprisings-outline', type: 'line', source: 'uprisings',
+      paint: {
+        'line-color': ['case', ['==', ['get', 'ctrl'], 'rebel'], '#E8A456', '#EE725C'],
+        'line-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 1.0, 0.92],
+        'line-width': ['case', ['boolean', ['feature-state', 'hover'], false], 2.5, 1.65],
+        'line-dasharray': [3.6, 2.0],
+      },
+    }, beforeFill);
+    map.addLayer({
+      id: 'uprisings-labels-sym', type: 'symbol', source: 'uprisings-labels',
+      minzoom: 2.0,
+      layout: {
+        'symbol-sort-key': 5,
+        'text-field': ['get', 'name_zh'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 2.2, 10.2, 6.0, 14.5],
+        'text-letter-spacing': 0.10,
+        'text-allow-overlap': true,
+        'text-ignore-placement': false,
+        'text-max-width': 9,
+      },
+      paint: {
+        'text-color': ['case', ['==', ['get', 'ctrl'], 'rebel'], '#F8D9A2', '#FFD0C4'],
+        'text-halo-color': 'rgba(16, 6, 8, 0.92)',
+        'text-halo-width': 1.5,
+        'text-opacity': 0.96,
+      },
+    }, beforeLabel);
+    if (!uprisingsOn) UPRISING_LAYERS.forEach(id => {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'none');
+    });
+  }
+  function updateUprisings(force) {
+    if (!uprisingsFC || !mapReady || !map.getSource('uprisings')) return;
+    if (!uprisingsOn) return;
+    const y = Math.round(currentYear());
+    if (!force && y === uprisingsShownYear) return;
+    uprisingsShownYear = y;
+    clearUprisingHover();
+    const feats = uprisingsFC.features.filter(f => {
+      const p = f.properties || {};
+      return typeof p.start_year === 'number' && typeof p.end_year === 'number'
+        && p.start_year <= y && y <= p.end_year;
+    });
+    map.getSource('uprisings').setData({ type: 'FeatureCollection', features: feats });
+    const labelFeats = feats
+      .filter(f => Array.isArray(f.properties && f.properties._c) && f.properties._c.length === 2)
+      .map(f => ({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: f.properties._c },
+        properties: {
+          name_zh: f.properties.name_zh || f.properties.NAME || '',
+          ctrl: f.properties.ctrl || 'uprising',
+        },
+      }));
+    if (map.getSource('uprisings-labels')) {
+      map.getSource('uprisings-labels').setData({ type: 'FeatureCollection', features: labelFeats });
+    }
+    if (uprisingTipShown) { hideMapTip(); uprisingTipShown = false; }
+  }
+  function setUprisings(on, opts = {}) {
+    uprisingsOn = !!on;
+    document.getElementById('uprisingToggle')?.classList.toggle('on', uprisingsOn);
+    if (mapReady) {
+      if (uprisingsFC) ensureUprisingsLayers();
+      UPRISING_LAYERS.forEach(id => {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', uprisingsOn ? 'visible' : 'none');
+      });
+      if (uprisingsOn) updateUprisings(true);
+      else clearUprisingHover();
+    }
+    if (!uprisingsOn && uprisingTipShown) { hideMapTip(); uprisingTipShown = false; }
+    if (!opts.silentHash) scheduleHash();
+  }
+  window.__uprisingsDebug = async () => {
+    const src = map.getSource('uprisings');
+    const data = src ? await src.getData() : null;
+    const feats = (data && data.features) || [];
+    return {
+      loaded: !!uprisingsFC,
+      totalCatalog: uprisingsFC ? uprisingsFC.features.length : 0,
+      on: uprisingsOn,
+      sourceAdded: !!src,
+      shownYear: uprisingsShownYear,
+      count: feats.length,
+      names: feats.map(f => f.properties && f.properties.name_zh),
+      ctrls: feats.map(f => f.properties && f.properties.ctrl),
+      renderedHit: map.getLayer('uprisings-fill')
+        ? map.queryRenderedFeatures(undefined, { layers: ['uprisings-fill'] }).map(f => f.properties && f.properties.name_zh).slice(0, 8)
+        : [],
+    };
+  };
+  loadUprisings();
+  document.getElementById('uprisingToggle')?.addEventListener('click', () => setUprisings(!uprisingsOn));
 
   /* ============================================================
    * 社区贡献叠加层（contributions/ → /api/contributions.json 合并）
@@ -5030,6 +5255,7 @@ if (maplibregl) {
     scheduleHash();
   });
   mapHooks.erasFlag = () => (erasOn ? null : '0');
+  mapHooks.uprisingFlag = () => (uprisingsOn ? null : '0');
   mapHooks.focusFlag = () => (focusOn ? '1' : null);
   mapHooks.geoFlag = () => (geoOn ? null : '0');
   mapHooks.terrainFlag = () => (terrainOn ? '1' : null);
@@ -5098,6 +5324,10 @@ const KIND_NAME = Object.fromEntries(KINDS);
 const TRACE_TUNES = [
   ['eras-fill', 'fill-opacity', 0.1],
   ['eras-prot-hatch', 'fill-opacity', 0.12],
+  ['uprisings-fill', 'fill-opacity', 0.06],
+  ['uprisings-hatch', 'fill-opacity', 0.2],
+  ['uprisings-outline', 'line-opacity', 0.25],
+  ['uprisings-labels-sym', 'text-opacity', 0.16],
   ['eras-outline', 'line-opacity', 0.3],
   ['eras-outline', 'line-color', '#3B4458'],
   ['eras-prot-outline', 'line-opacity', 0.25],
